@@ -99,8 +99,10 @@ def run_dss_inference(storm_index: int, rain_mult: float, surge_offset_m: float,
     x = torch.from_numpy(np.asarray(normalize_x(x_raw, a["norm_stats"]), dtype=np.float32))
     t0 = time.perf_counter()
     if a["model_kind"].startswith("diffusion"):
-        ens = a["model"].sample_ensemble(x, float(a["norm_stats"]["y_scale"]), n_samples=int(n_samples),
-                                         num_steps=int(num_steps), seed=DSS_SEED).numpy()[:, :, 0]
+        # Same seed for both rows: baseline and strategy share initial noise (paired members).
+        ens = np.concatenate([a["model"].sample_ensemble(x[i:i + 1], float(a["norm_stats"]["y_scale"]),
+                                                         n_samples=int(n_samples), num_steps=int(num_steps),
+                                                         seed=DSS_SEED).numpy()[:, :, 0] for i in range(2)])
     else:
         with torch.no_grad():
             ens = a["model"](x.to(a["device"])).cpu().numpy()[:, :, :]
