@@ -1,7 +1,7 @@
 """Block B4: conditional DDPM / DDIM diffusion digital twin for peak flood depth.
 
-The denoiser is a ``diffusers.UNet2DModel`` that sees ``[y_t, x_norm]`` (10 channels)
-and predicts the noise ``eps``. Targets are diffused in scaled units
+The denoiser is a ``diffusers.UNet2DModel`` that sees ``[y_t, x_norm]`` (10 channels);
+its output is preconditioned into a noise prediction ``eps_hat`` (see ``forward``). Targets are diffused in scaled units
 ``y_scaled = y_m / y_scale``; samples are mapped back to metres and clamped at zero.
 
 DDIM uses ``timestep_spacing="leading"`` (first step ``t = T - T/steps``). With the
@@ -61,8 +61,18 @@ class ConditionalFloodDiffusion(nn.Module):
 
     def forward(self, y_t: torch.Tensor, timesteps: torch.Tensor, x_norm: torch.Tensor) -> torch.Tensor:
         """Predict ``eps`` from noisy scaled depth ``y_t`` (B, 1, H, W), integer
-        ``timesteps`` (B,) and normalized conditioning ``x_norm`` (B, 9, H, W)."""
-        return self.unet(torch.cat([y_t, x_norm], dim=1), timesteps).sample
+        ``timesteps`` (B,) and normalized conditioning ``x_norm`` (B, 9, H, W).
+
+        Preconditioned output ``eps_hat = sqrt(1 - alpha_bar_t) * y_t + sqrt(alpha_bar_t) * F``
+        where ``F`` is the U-Net output (F plays the role of ``v``). At high noise the
+        optimal ``eps`` is almost ``y_t`` itself; a plain U-Net reproduces that identity
+        only to a few percent, and the ``y0`` recovery multiplies the error by
+        ``sqrt((1 - alpha_bar_t) / alpha_bar_t)`` (about 16 at t = 960). The skip term makes
+        that identity exact. Training loss stays ``MSE(eps_hat, eps)``.
+        """
+        ab = self.alphas_cumprod[timesteps].to(y_t.dtype).view(-1, 1, 1, 1)
+        f = self.unet(torch.cat([y_t, x_norm], dim=1), timesteps).sample
+        return torch.sqrt(1.0 - ab) * y_t + torch.sqrt(ab) * f
 
     def add_noise(self, y_scaled: torch.Tensor, noise: torch.Tensor, timesteps: torch.Tensor) -> torch.Tensor:
         """Forward diffusion ``q(y_t | y_0)``."""
