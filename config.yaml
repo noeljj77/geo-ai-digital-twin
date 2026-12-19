@@ -1,0 +1,55 @@
+# Generative GeoAI Digital Twin for Evaluating Nature-Based Flood Adaptation under Uncertainty
+# Central configuration shared by all 7 blocks (B1-B7).
+
+seed: 42
+grid_size: 128
+pixel_size_m: 30.0
+
+data:
+  num_storms_full: 125
+  num_storms_smoke: 12
+  splits:
+    train: 0.70
+    val: 0.15
+    test: 0.15
+  storm_ranges:
+    peak_rain_mm_hr: [40.0, 160.0]
+    duration_hr: [4.0, 16.0]
+    storm_surge_m: [0.5, 2.8]
+
+simulator:
+  dt_sec: 15.0
+  max_substeps: 160
+  h_min_m: 0.0001
+  max_flux_fraction: 0.24
+
+training:
+  batch_size: 8
+  unet_epochs_full: 40
+  unet_epochs_smoke: 2
+  diffusion_epochs_full: 60
+  diffusion_epochs_smoke: 2
+  lr_unet: 0.001
+  lr_diffusion: 0.0003
+  weight_decay: 0.0001
+
+diffusion:
+  train_timesteps: 1000
+  ddim_steps_full: 25
+  ddim_steps_smoke: 8
+  ensemble_size_full: 20
+  ensemble_size_smoke: 4
+  physics_max_t: 600
+  lambda_neg: 1.0
+  lambda_topo: 0.5
+  lambda_vol: 0.25
+  hand_ridge_thresh_m: 6.0
+  slope_ridge_thresh: 0.06
+
+# Relative to the directory containing this file.
+paths:
+  data_raw: data/raw
+  data_processed: data/processed
+  models: outputs/models
+  metrics: outputs/metrics
+  figures: outputs/figures
