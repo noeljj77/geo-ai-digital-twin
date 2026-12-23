@@ -93,3 +93,13 @@ def test_dss_headless_inference(env: dict) -> None:
     assert len(dss_app.forcing_warnings(env["cfg"], 240.0, 3.8)) == 2
     base = dss_app.run_dss_inference(0, 1.0, 0.0, "baseline", 2, 2, assets)
     assert base["avoided_loss_musd"] == pytest.approx(0.0, abs=1e-9)
+    assert res["footprint"].any() and not base["footprint"].any()
+    assert 0 <= res["flooded_land_km2"] <= res["flooded_area_km2"]
+    for dark in (False, True):
+        fig = dss_app.make_map_figure(res, base, assets, dark)
+        assert [ax.get_title(loc="left") for ax in fig.axes[:2]] == ["Water depth: No intervention",
+                                                                     "Water depth: Hybrid"]
+    view = dss_app.ranking_view(assets["ranking"])
+    assert set(view["Strategy"]) == set(dss_app.NBS_LABELS.values())
+    assert (view["Comparison"] == "Lowest average damage").sum() == 1
+    assert dss_app.storm_label(assets, 0).startswith("Storm ")

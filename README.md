@@ -192,12 +192,13 @@ streamlit run app/dss_app.py
 ```
 
 The app loads trained artifacts only; it never trains. Choose a held-out test storm, a
-rainfall multiplier (0.7 to 1.5), a surge offset (-0.5 to +1.0 m), an NbS strategy and
-the ensemble size, then press Run scenario. It shows peak depth, flooded area, expected
-loss, CVaR 95 and avoided loss, along with maps of mean depth, savings against the
-baseline and P(h > 0.3 m), and the strategy ranking table. It warns when the chosen rain or
-surge leaves the training range, and labels the tail loss as the worst member, because
-20 or fewer members cannot resolve CVaR 95. Tests call the same engine
+rainfall multiplier (0.7 to 1.5), a surge offset (-0.5 to +1.0 m), an NbS strategy, a
+strategy to compare it with and the ensemble size, then press Run scenario. It shows peak
+depth and flooded area on land (sea and river cells excluded), average, worst and avoided
+damage, side-by-side depth maps on one scale, their difference, P(h > 0.3 m), and the
+strategy ranking table. It warns when the chosen rain or surge leaves the training range,
+and reports the worst member instead of CVaR 95, because 20 or fewer members cannot
+resolve it. Tests call the same engine
 headlessly through `run_dss_inference`.
 
 ## Tests
