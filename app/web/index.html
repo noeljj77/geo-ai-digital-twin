@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flood Digital Twin</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+<script type="importmap">{"imports": {"three": "./vendor/three.module.min.js"}}</script>
+</head>
+<body>
+<aside>
+  <h1>Flood Digital Twin</h1>
+  <form id="controls">
+    <label for="storm">Storm</label>
+    <select id="storm"></select>
+    <label for="rain">Rainfall <output id="rain-out"></output></label>
+    <input id="rain" type="range" min="0.7" max="1.5" step="0.05" value="1">
+    <label for="surge">Storm surge <output id="surge-out"></output></label>
+    <input id="surge" type="range" min="-0.5" max="1" step="0.1" value="0">
+    <div class="pair">
+      <div><label for="other">Left side</label><select id="other"></select></div>
+      <div><label for="chosen">Right side</label><select id="chosen"></select></div>
+    </div>
+    <label for="members">Predictions per strategy <output id="members-out"></output></label>
+    <input id="members" type="range" min="4" max="20" step="1" value="8">
+    <button id="run" type="submit" disabled>Run scenario</button>
+  </form>
+  <p id="status" role="status">Loading the terrain...</p>
+  <section id="results" hidden>
+    <p id="summary"></p>
+    <table>
+      <thead><tr><th scope="col"><span class="sr">Measure</span></th><th scope="col" id="th-other"></th><th scope="col" id="th-chosen"></th></tr></thead>
+      <tbody id="kpis"></tbody>
+    </table>
+  </section>
+  <button id="rank-open" type="button" class="quiet" hidden>Rank strategies across all storms</button>
+  <p class="note">Research prototype on synthetic terrain. Do not use it for real planning decisions.</p>
+</aside>
+<main>
+  <canvas id="view" tabindex="0" aria-label="3D model of the town. Drag to rotate, scroll to zoom."></canvas>
+  <fieldset id="modes">
+    <legend class="sr">Show</legend>
+    <label><input type="radio" name="mode" value="depth" checked><span>Water depth</span></label>
+    <label><input type="radio" name="mode" value="change"><span>Change</span></label>
+    <label><input type="radio" name="mode" value="chance"><span>Chance of flooding</span></label>
+  </fieldset>
+  <div id="legend"></div>
+  <div id="divider">
+    <span id="left-name"></span>
+    <input id="split" type="range" min="0" max="100" value="50" aria-label="Move the dividing line between the two strategies">
+    <span id="right-name"></span>
+  </div>
+  <button id="reset" type="button" class="quiet">Reset view</button>
+  <div id="tip" hidden></div>
+</main>
+<dialog id="ranking">
+  <h2>Strategies across all test storms</h2>
+  <p>These figures do not change with your scenario. Brackets show the 95% range over test storms. Worst-case damage is the average of the worst 5% of predictions.</p>
+  <div class="scroll"><table id="rank-table"></table></div>
+  <form method="dialog"><button>Close</button></form>
+</dialog>
+<script type="module" src="main.js"></script>
+</body>
+</html>

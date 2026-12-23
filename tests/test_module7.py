@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import json
 import re
 import subprocess
 import sys
@@ -14,12 +15,14 @@ import numpy as np
 import pandas as pd
 import pytest
 import yaml
+from fastapi import HTTPException
 
 from src.evaluation.generate_paper_artifacts import FIGURES
 from src.utils.seed import PROJECT_ROOT, load_config
 
 sys.path.insert(0, str(PROJECT_ROOT / "app"))
 import dss_app  # noqa: E402
+import web_app  # noqa: E402
 
 EMOJI = re.compile("[\U0001F000-\U0001FAFF\U00002600-\U000027BF\U0001F1E6-\U0001F1FF\U0000FE0F\U0000200D]")
 
@@ -103,3 +106,30 @@ def test_dss_headless_inference(env: dict) -> None:
     assert set(view["Strategy"]) == set(dss_app.NBS_LABELS.values())
     assert (view["Comparison"] == "Lowest average damage").sum() == 1
     assert dss_app.storm_label(assets, 0).startswith("Storm ")
+
+
+def test_web_app_endpoints(env: dict) -> None:
+    app = web_app.create_app(env["cfg_path"])
+    routes = {r.path: r.endpoint for r in app.routes if hasattr(r, "endpoint")}
+    scene = json.loads(json.dumps(routes["/api/scene"](), allow_nan=False))
+    cells = scene["size"] ** 2
+    assert all(len(scene[k]) == cells for k in ("dem", "coast", "river", "property_musd"))
+    request = web_app.Scenario(storm_index=0, strategy="hybrid_nbs", compare_with="baseline", n_samples=4)
+    reply = json.loads(json.dumps(routes["/api/run"](request), allow_nan=False))
+    assert all(len(reply[s][k]) == cells for s in ("chosen", "other") for k in ("depth", "chance", "plants"))
+    assert set(reply["chosen"]["plants"]) == {0, 1, 2} and set(reply["other"]["plants"]) == {0}
+    assert reply["other"]["kpis"]["avoided_loss_musd"] == pytest.approx(0.0, abs=1e-9)
+    for bad in ({"storm_index": 999}, {"storm_index": 0, "strategy": "seawall"}):
+        with pytest.raises(HTTPException):
+            routes["/api/run"](web_app.Scenario(**bad))
+    with pytest.raises(ValueError):
+        web_app.Scenario(storm_index=0, rain_mult=9.0)
+
+
+def test_web_page_is_offline_and_clean() -> None:
+    web = PROJECT_ROOT / "app" / "web"
+    for name in ("index.html", "style.css", "main.js"):
+        text = (web / name).read_text(encoding="utf-8")
+        assert not EMOJI.search(text) and "http://" not in text and "https://" not in text, name
+    for name in ("three.module.min.js", "three.core.min.js", "OrbitControls.js", "THREE_LICENSE"):
+        assert (web / "vendor" / name).stat().st_size > 0, name

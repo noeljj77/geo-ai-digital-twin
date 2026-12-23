@@ -12,7 +12,7 @@ then used to:
 - test counterfactual fidelity (does the twin reproduce the simulator's NbS effect?),
 - rank NbS strategies by expected loss, tail risk (CVaR 95) and benefit-cost ratio,
 - explain predictions with Integrated Gradients,
-- support decisions through an interactive Streamlit app.
+- support decisions through a 3D web app, with a simpler Streamlit app as a backup.
 
 The NbS strategies are `baseline`, `mangrove_buffer`, `wetland_detention` and
 `hybrid_nbs`, costing 0, 12, 18 and 26 M USD.
@@ -27,7 +27,7 @@ The NbS strategies are `baseline`, `mangrove_buffer`, `wetland_detention` and
 | B4 | Physics-guided conditional diffusion twin and ablation | `src/training/physics_loss.py`, `src/models/diffusion_twin.py`, `src/training/train_diffusion.py` | `diffusion_phys.pt`, `diffusion_std.pt`, `diffusion_*_test_metrics.json` |
 | B5 | Uncertainty and counterfactual validation | `src/evaluation/uq_metrics.py`, `src/evaluation/counterfactual_eval.py`, `src/evaluation/run_uq_counterfactual.py` | `test_ensembles.npz`, `uq_metrics.json`, `counterfactual_metrics.json` |
 | B6 | Damage modelling and CVaR 95 Pareto ranking | `src/evaluation/risk_optimizer.py`, `src/evaluation/run_risk_optimizer.py` | `nbs_ranking.csv`, `loss_distributions.npz` |
-| B7 | XAI, paper artifacts, DSS, pipeline runner | `src/evaluation/xai_attribution.py`, `src/evaluation/generate_paper_artifacts.py`, `app/dss_app.py`, `run_pipeline.py` | `xai_*`, `benchmark_table.*`, 5 figures |
+| B7 | XAI, paper artifacts, DSS, pipeline runner | `src/evaluation/xai_attribution.py`, `src/evaluation/generate_paper_artifacts.py`, `app/web_app.py`, `app/web/`, `app/dss_app.py`, `run_pipeline.py` | `xai_*`, `benchmark_table.*`, 5 figures |
 
 All settings live in `config.yaml`. Paths in that file are relative to its folder.
 
@@ -184,6 +184,27 @@ Implementation notes:
 | `outputs/figures/fig3_cvar_pareto_ranking.png` | cost vs CVaR 95 Pareto frontier and per-event BCR, twin and simulator |
 | `outputs/figures/fig4_xai_attribution.png` | channel importance and spatial attribution |
 | `outputs/figures/fig5_speedup_benchmark.png` | log-scale runtime of 20 realizations in one batch |
+
+## 3D Web App
+
+```bash
+python app/web_app.py
+```
+
+This opens http://127.0.0.1:8600 in your browser. The page shows the basin as a 3D block
+with two strategies side by side: move the divider to compare them, or switch to the
+change map or the chance of flooding. Hover over the ground for local values. The Python
+server uses the same prediction engine as the Streamlit app, accepts connections from this
+computer only, and works without internet (Three.js r180, MIT license, is included in
+`app/web/vendor`).
+
+What the picture does and does not show:
+
+- Heights and water depths are drawn 18 times taller than real.
+- The models predict the peak depth at each cell, not how the flood develops, so there is
+  no animation of rising water.
+- The blocks show where property value is concentrated. They are not real buildings.
+- The sea is drawn flat at its typical predicted level.
 
 ## Streamlit DSS Launch Command
 
