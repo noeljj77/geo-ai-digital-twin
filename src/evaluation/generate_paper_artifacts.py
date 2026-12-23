@@ -2,7 +2,7 @@
 
 Run: ``python -m src.evaluation.generate_paper_artifacts``
 
-Inputs: ``metadata.csv``, ``*_test_metrics.json``, ``uq_metrics.json``,
+Inputs: ``uq_metrics.json``,
 ``counterfactual_metrics.json``, ``test_ensembles.npz``, ``nbs_ranking.csv``,
 ``xai_channel_importance.csv`` and ``xai_maps.npz``.
 """
@@ -29,13 +29,18 @@ from src.utils.seed import DEFAULT_CONFIG_PATH, load_config  # noqa: E402
 logger = logging.getLogger(__name__)
 
 DPI: int = 300
-ENSEMBLE_REF: int = 20
+INK, AXIS, GRID = "#191919", "#c2c2c2", "#e7e7e7"
+C_PHYS, C_STD, C_UNET, C_SOLVER = "#257de0", "#f47230", "#00b894", "#8a8a8a"
 SMOOTH_SIGMA_PX: float = 1.5
 FIGURES: tuple[str, ...] = ("fig1_counterfactual_comparison.png", "fig2_uncertainty_exceedance.png",
                             "fig3_cvar_pareto_ranking.png", "fig4_xai_attribution.png",
                             "fig5_speedup_benchmark.png")
 NBS_LABELS: dict[str, str] = {"baseline": "Baseline", "mangrove_buffer": "Mangrove", "wetland_detention": "Wetland",
                               "hybrid_nbs": "Hybrid"}
+MODEL_LABELS: dict[str, str] = {"hydrodynamic_simulator": "Hydrodynamic simulator",
+                                "cell_regression": "Per-cell regression", "unet_baseline": "Deterministic U-Net",
+                                "diffusion_std": "Standard diffusion", "diffusion_phys": "Physics-guided diffusion"}
+SPEED_COLORS: dict[str, str] = {"hydrodynamic_simulator": C_SOLVER, "unet_baseline": C_UNET, "diffusion_phys": C_PHYS}
 TABLE_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("rmse_all_m", "RMSE (m)", "{:.3f}"), ("rmse_wet_m", "RMSE$_{wet}$ (m)", "{:.3f}"),
     ("csi_01", "CSI$_{0.1}$", "{:.3f}"), ("csi_03", "CSI$_{0.3}$", "{:.3f}"),
@@ -55,34 +60,29 @@ def _json(path: Path) -> dict[str, Any] | None:
 
 
 def build_benchmark_table(config: dict[str, Any]) -> pd.DataFrame:
-    """One row per model; the solver row carries only its measured latency.
+    """One row per model; the solver row carries only its measured runtime.
 
-    ``ensemble20_ms`` is the wall time of 20 realizations for one scenario: 20 solver
-    runs, 20 U-Net passes, or the diffusion twin's measured ensemble time rescaled to 20
-    members when it was measured with another size (smoke runs).
+    Skill, CRPS and counterfactual scores all come from the cached test predictions scored
+    by ``run_uq_counterfactual``, so every model is judged on the same cells. Runtimes come
+    from its benchmark: ``ensemble20_ms`` is 20 realizations computed in one batch by every
+    method, the solver included. The regression has no runtime (it is a matrix product).
     """
     metrics_dir = Path(config["paths"]["metrics"])
-    meta = pd.read_csv(Path(config["paths"]["data_processed"]) / "metadata.csv")
-    solver_ms = float(meta["sim_time_ms"].mean())
     uq = _json(metrics_dir / "uq_metrics.json") or {}
     cf = _json(metrics_dir / "counterfactual_metrics.json") or {}
-    rows: list[dict[str, Any]] = [{"model": "Hydrodynamic simulator", "single_ms": solver_ms,
-                                   "ensemble20_ms": ENSEMBLE_REF * solver_ms}]
-    unet = _json(metrics_dir / "unet_test_metrics.json")
-    if unet:
-        rows.append({"model": "Deterministic U-Net", "rmse_all_m": unet["rmse_all"], "rmse_wet_m": unet["rmse_wet"],
-                     "csi_01": unet["csi_01"], "csi_03": unet["csi_03"], "volume_bias_pct": unet["volume_bias_pct"],
-                     "single_ms": unet["avg_inference_ms"], "ensemble20_ms": ENSEMBLE_REF * unet["avg_inference_ms"]})
-    for name, label in (("diffusion_std", "Standard diffusion"), ("diffusion_phys", "Physics-guided diffusion")):
-        m = _json(metrics_dir / f"{name}_test_metrics.json")
-        if not m:
+    runtime = uq["runtime"]["methods"]
+    rows: list[dict[str, Any]] = []
+    for name, label in MODEL_LABELS.items():
+        if name not in uq and name not in runtime:
             continue
-        row = {"model": label, "rmse_all_m": m["rmse_all"], "rmse_wet_m": m["rmse_wet"], "csi_01": m["csi_01"],
-               "csi_03": m["csi_03"], "volume_bias_pct": m["volume_bias_pct"],
-               "single_ms": m["single_sample_inference_ms"],
-               "ensemble20_ms": m["avg_ensemble_inference_ms"] * ENSEMBLE_REF / max(m["ensemble_size"], 1)}
+        row: dict[str, Any] = {"model": label}
+        if name in runtime:
+            row.update({"single_ms": runtime[name]["single_ms"], "ensemble20_ms": runtime[name]["batch_ms"]})
         if name in uq:
-            row.update({"crps_wet_m": uq[name]["crps_wet"], "picp_90": uq[name]["picp_90"],
+            m = uq[name]["flood_metrics"]
+            row.update({"rmse_all_m": m["rmse_all"], "rmse_wet_m": m["rmse_wet"], "csi_01": m["csi_01"],
+                        "csi_03": m["csi_03"], "volume_bias_pct": m["volume_bias_pct"],
+                        "crps_wet_m": uq[name]["crps_wet_true"], "picp_90": uq[name].get("picp_90"),
                         "brier_03": uq[name]["brier_03"]})
         if name in cf:
             row["cf_vol_err_pct"] = cf[name]["overall"]["vol_reduction_abs_err_pct"]
@@ -91,6 +91,7 @@ def build_benchmark_table(config: dict[str, Any]) -> pd.DataFrame:
     for col, _, _ in TABLE_COLUMNS:
         if col not in df:
             df[col] = np.nan
+    df["picp_90"] = df["picp_90"].astype(float)
     df["speedup_vs_solver"] = df["ensemble20_ms"].iloc[0] / df["ensemble20_ms"]
     return df
 
@@ -105,6 +106,15 @@ def to_latex_booktabs(df: pd.DataFrame) -> str:
         lines.append(f"{row['model']} & " + " & ".join(cells) + " \\\\")
     lines += ["\\bottomrule", "\\end{tabular}"]
     return "\n".join(lines) + "\n"
+
+
+def _recess(*axes: plt.Axes) -> None:
+    """Hairline horizontal grid behind the marks, no top or right frame."""
+    for ax in axes:
+        ax.spines[["top", "right"]].set_visible(False)
+        ax.spines[["left", "bottom"]].set_color(AXIS)
+        ax.grid(axis="y", which="major", color=GRID, lw=0.8)
+        ax.set_axisbelow(True)
 
 
 def _severest_storm(ens: dict[str, np.ndarray]) -> dict[str, int]:
@@ -154,7 +164,7 @@ def fig2_uncertainty(ens: dict[str, np.ndarray], row: int, uq: dict[str, Any] | 
         fig.colorbar(_imshow(ax, img, title, **kw), ax=ax, shrink=0.8)
     ax = axes[3]
     ax.plot([0, 1], [0, 1], color="0.6", ls="--", lw=1, label="perfect")
-    for name, label, color in (("diffusion_phys", "Physics-guided", "C0"), ("diffusion_std", "Standard", "C1")):
+    for name, label, color in (("diffusion_phys", "Physics-guided", C_PHYS), ("diffusion_std", "Standard", C_STD)):
         if uq and name in uq:
             rc = uq[name]["reliability_curve"]
             pts = [(p, o) for p, o in zip(rc["predicted_prob"], rc["observed_freq"]) if p is not None]
@@ -168,39 +178,52 @@ def fig2_uncertainty(ens: dict[str, np.ndarray], row: int, uq: dict[str, Any] | 
 
 
 def fig3_pareto(ranking: pd.DataFrame, path: Path) -> None:
-    """Cost vs CVaR_95 with the Pareto frontier, and benefit-cost ratios."""
-    fig, (a1, a2) = plt.subplots(1, 2, figsize=(12, 4.5), constrained_layout=True)
+    """Cost vs CVaR_95 with the Pareto frontier, and avoided loss per event over cost."""
+    fig, (a1, a2) = plt.subplots(1, 2, figsize=(12, 4.8), constrained_layout=True)
     par = ranking[ranking["is_pareto_optimal"]].sort_values("cost_musd")
-    a1.plot(par["cost_musd"], par["cvar_95_loss_musd"], color="C3", lw=1.5, label="Pareto frontier")
+    a1.plot(par["cost_musd"], par["cvar_95_loss_musd"], color=C_PHYS, lw=2, label="Twin Pareto frontier")
+    a1.scatter(ranking["cost_musd"], ranking["cvar_95_loss_musd"], s=70, color=C_PHYS, zorder=3, label="Twin")
+    a1.scatter(ranking["cost_musd"], ranking["sim_cvar_95_loss_musd"], s=70, facecolor="white", edgecolor=INK,
+               linewidth=1.5, zorder=3, label="Simulator (worst test storm)")
     for _, r in ranking.iterrows():
-        a1.scatter(r["cost_musd"], r["cvar_95_loss_musd"], s=60, color="C3" if r["is_pareto_optimal"] else "0.5",
-                   zorder=3)
-        a1.annotate(NBS_LABELS[r["nbs_type"]], (r["cost_musd"], r["cvar_95_loss_musd"]),
-                    textcoords="offset points", xytext=(6, 6), fontsize=9)
-    a1.set(xlabel="intervention cost (M USD)", ylabel="CVaR$_{95}$ event loss (M USD)",
-           title="Cost vs tail risk")
-    a1.legend(fontsize=8)
+        a1.annotate(NBS_LABELS[r["nbs_type"]], (r["cost_musd"], r["sim_cvar_95_loss_musd"]),
+                    textcoords="offset points", xytext=(0, 9), ha="center", fontsize=9, color=INK)
+    a1.margins(x=0.12)
+    a1.set_ylim(0, 1.25 * float(ranking[["cvar_95_loss_musd", "sim_cvar_95_loss_musd"]].to_numpy().max()))
+    a1.set(xlabel="intervention cost (M USD)", ylabel="CVaR$_{95}$ event loss (M USD)", title="Cost vs tail risk")
+    a1.legend(fontsize=8, frameon=False, loc="lower left")
     nbs = ranking[ranking["nbs_type"] != "baseline"]
-    bars = a2.bar([NBS_LABELS[n] for n in nbs["nbs_type"]], nbs["bcr"], color=["C2", "C0", "C4"][:len(nbs)])
-    a2.axhline(1.0, color="0.4", ls="--", lw=1)
-    a2.bar_label(bars, fmt="%.2f", fontsize=9)
-    a2.set(ylabel="benefit-cost ratio (per event)", title="Benefit-cost ratio")
+    x, cost = np.arange(len(nbs)), nbs["cost_musd"].to_numpy()
+    err = np.abs(np.stack([nbs["avoided_loss_lo"], nbs["avoided_loss_hi"]]) / cost - nbs["bcr"].to_numpy())
+    a2.bar(x, nbs["bcr"], width=0.5, color=C_PHYS, yerr=err, ecolor=INK, capsize=4, label="Twin, 95% CI over storms")
+    a2.scatter(x + 0.32, nbs["sim_avoided_loss_musd"] / cost, s=60, facecolor="white", edgecolor=INK, linewidth=1.5,
+               zorder=3, clip_on=False, label="Simulator")
+    a2.axhline(0.0, color=AXIS, lw=1)
+    a2.set_xticks(x, [NBS_LABELS[n] for n in nbs["nbs_type"]])
+    a2.set(ylabel="avoided loss per event / cost", title="Per-event benefit-cost ratio (not a lifetime BCR)")
+    a2.legend(fontsize=8, frameon=False)
+    _recess(a1, a2)
     fig.savefig(path, dpi=DPI)
     plt.close(fig)
 
 
 def fig4_xai(imp: pd.DataFrame, maps: dict[str, np.ndarray], path: Path) -> None:
-    """Channel importance bars and the severest scenario's spatial attribution."""
+    """Channel importance bars and the severest scenario's spatial attribution.
+
+    The twin is explained at t = 100, where its noisy input still contains the true depth,
+    so its bars show how conditioning refines a nearly known map. The U-Net bars show how
+    the inputs alone determine the flood.
+    """
     fig, (a1, a2) = plt.subplots(1, 2, figsize=(13, 5), constrained_layout=True)
     y = np.arange(len(imp))
     has_unet = "importance_pct_unet" in imp
     h = 0.4 if has_unet else 0.7
-    a1.barh(y - (h / 2 if has_unet else 0), imp["importance_pct"], height=h, color="C0", label="Physics-guided twin")
+    a1.barh(y - (h / 2 if has_unet else 0), imp["importance_pct"], height=h, color=C_PHYS, label="Physics-guided twin (t = 100)")
     if has_unet:
-        a1.barh(y + h / 2, imp["importance_pct_unet"], height=h, color="C1", label="U-Net")
+        a1.barh(y + h / 2, imp["importance_pct_unet"], height=h, color=C_UNET, label="U-Net")
     a1.set_yticks(y, imp["channel_name"])
     a1.invert_yaxis()
-    a1.set(xlabel="Integrated Gradients importance (%)", title="Input channel importance")
+    a1.set(xlabel="Integrated Gradients importance (%)", title="Input channel importance\n(the twin also sees a lightly noised true depth map)")
     a1.legend(fontsize=8)
     dem = maps["dem"]
     att = gaussian_filter(maps["spatial_attribution"][0].astype(np.float64), sigma=SMOOTH_SIGMA_PX)
@@ -216,16 +239,29 @@ def fig4_xai(imp: pd.DataFrame, maps: dict[str, np.ndarray], path: Path) -> None
     plt.close(fig)
 
 
-def fig5_speed(table: pd.DataFrame, path: Path) -> None:
-    """Log-scale runtime of 20 realizations per scenario with speed-up labels."""
-    keep = table[table["model"].isin(["Hydrodynamic simulator", "Deterministic U-Net", "Physics-guided diffusion"])]
+def _speed_label(ratio: float) -> str:
+    if 0.8 <= ratio <= 1.25:  # below the run-to-run timing noise
+        return "about the same"
+    return f"{ratio:.1f}x faster" if ratio > 1 else f"{1 / ratio:.1f}x slower"
+
+
+def fig5_speed(table: pd.DataFrame, runtime: dict[str, Any], path: Path) -> None:
+    """Log-scale runtime of 20 realizations, every method in one batch of 20."""
+    keep = table[table["model"].isin([MODEL_LABELS[n] for n in SPEED_COLORS])]
     fig, ax = plt.subplots(figsize=(7.5, 4.5), constrained_layout=True)
-    bars = ax.bar(keep["model"], keep["ensemble20_ms"] / 1000.0, color=["0.5", "C1", "C0"][:len(keep)])
+    bars = ax.bar(keep["model"], keep["ensemble20_ms"] / 1000.0, width=0.5,
+                  color=[c for n, c in SPEED_COLORS.items() if MODEL_LABELS[n] in set(keep["model"])])
     ax.set_yscale("log")
-    ax.set(ylabel="wall time for 20 realizations (s, log)", title="Inference cost per scenario (RTX 3060 Laptop)")
-    labels = ["reference" if i == 0 else f"{s:.1f}x faster" for i, s in enumerate(keep["speedup_vs_solver"])]
-    ax.bar_label(bars, labels=labels, fontsize=9)
+    ax.set(ylabel="wall time (s, log scale)",
+           title=f"{runtime['batch_size']} realizations in one batch, {runtime['storm_duration_hr']:.0f} h storm\n"
+                 f"{runtime['device']}")
+    ax.text(0.99, 0.98, f"fastest of {runtime['repeats']} interleaved runs", transform=ax.transAxes, ha="right",
+            va="top", fontsize=8, color=INK)
+    labels = [f"{t / 1000.0:.2f} s\n" + ("reference" if i == 0 else _speed_label(s))
+              for i, (t, s) in enumerate(zip(keep["ensemble20_ms"], keep["speedup_vs_solver"]))]
+    ax.bar_label(bars, labels=labels, fontsize=9, color=INK, padding=2)
     ax.margins(y=0.25)
+    _recess(ax)
     fig.savefig(path, dpi=DPI)
     plt.close(fig)
 
@@ -242,12 +278,13 @@ def generate_paper_artifacts(config: dict[str, Any]) -> dict[str, Path]:
     with np.load(metrics_dir / "xai_maps.npz", allow_pickle=False) as npz:
         maps = {k: npz[k] for k in npz.files}
     rows = _severest_storm(ens)
+    uq = _json(metrics_dir / "uq_metrics.json")
     out = {name: fig_dir / name for name in FIGURES}
     fig1_counterfactual(ens, rows, out[FIGURES[0]])
-    fig2_uncertainty(ens, rows["baseline"], _json(metrics_dir / "uq_metrics.json"), out[FIGURES[1]])
+    fig2_uncertainty(ens, rows["baseline"], uq, out[FIGURES[1]])
     fig3_pareto(pd.read_csv(metrics_dir / "nbs_ranking.csv"), out[FIGURES[2]])
     fig4_xai(pd.read_csv(metrics_dir / "xai_channel_importance.csv"), maps, out[FIGURES[3]])
-    fig5_speed(table, out[FIGURES[4]])
+    fig5_speed(table, uq["runtime"], out[FIGURES[4]])
     out["benchmark_csv"] = metrics_dir / "benchmark_table.csv"
     out["benchmark_tex"] = metrics_dir / "benchmark_table.tex"
     logger.info("Saved benchmark table and %d figures to %s", len(FIGURES), fig_dir)

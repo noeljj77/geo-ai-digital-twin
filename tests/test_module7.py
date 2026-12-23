@@ -55,9 +55,9 @@ def test_benchmark_table(env: dict) -> None:
     assert tex.startswith("\\begin{tabular}") and tex.rstrip().endswith("\\end{tabular}")
     assert all(k in tex for k in ("\\toprule", "\\midrule", "\\bottomrule"))
     df = pd.read_csv(metrics_dir / "benchmark_table.csv")
-    assert df["model"].tolist() == ["Hydrodynamic simulator", "Deterministic U-Net", "Standard diffusion",
-                                    "Physics-guided diffusion"]
-    assert (df["ensemble20_ms"] > 0).all() and df["speedup_vs_solver"].iloc[0] == pytest.approx(1.0)
+    assert df["model"].tolist() == ["Hydrodynamic simulator", "Per-cell regression", "Deterministic U-Net",
+                                    "Standard diffusion", "Physics-guided diffusion"]
+    assert (df["ensemble20_ms"].dropna() > 0).all() and df["ensemble20_ms"].notna().sum() == 4 and df["speedup_vs_solver"].iloc[0] == pytest.approx(1.0)
 
 
 def test_xai_importance(env: dict) -> None:
@@ -89,5 +89,7 @@ def test_dss_headless_inference(env: dict) -> None:
     for k in ("mean_depth", "delta_vs_baseline", "exceedance_03", "std_depth"):
         assert res[k].shape == (128, 128) and np.isfinite(res[k]).all(), k
     assert (res["mean_depth"] >= 0).all() and ((res["exceedance_03"] >= 0) & (res["exceedance_03"] <= 1)).all()
+    assert dss_app.forcing_warnings(env["cfg"], 100.0, 1.5) == []
+    assert len(dss_app.forcing_warnings(env["cfg"], 240.0, 3.8)) == 2
     base = dss_app.run_dss_inference(0, 1.0, 0.0, "baseline", 2, 2, assets)
     assert base["avoided_loss_musd"] == pytest.approx(0.0, abs=1e-9)

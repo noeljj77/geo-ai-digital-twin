@@ -32,6 +32,20 @@ NBS_OPTIONS: tuple[str, ...] = ("baseline", "mangrove_buffer", "wetland_detentio
 RAIN_CHANNEL, SURGE_CHANNEL = 6, 8
 FLOODED_THRESHOLD_M: float = 0.1
 DSS_SEED: int = 2024
+CVAR_MIN_MEMBERS: int = 21  # with fewer members the worst 5% is a single realization
+
+
+def forcing_warnings(config: dict[str, Any], peak_rain_mm_hr: float, storm_surge_m: float) -> list[str]:
+    """Messages for storm forcing outside the range the models were trained on."""
+    ranges = config["data"]["storm_ranges"]
+    out = []
+    for label, key, value, unit in (("Peak rain", "peak_rain_mm_hr", peak_rain_mm_hr, "mm/hr"),
+                                    ("Storm surge", "storm_surge_m", storm_surge_m, "m")):
+        lo, hi = ranges[key]
+        if not lo - 1e-6 <= value <= hi + 1e-6:
+            out.append(f"{label} {value:.1f} {unit} is outside the training range {lo:g} to {hi:g} {unit}. "
+                       "The prediction is an extrapolation and may be badly wrong.")
+    return out
 
 
 def load_dss_assets(config_path: str | Path = DEFAULT_CONFIG_PATH, device: str = "auto") -> dict[str, Any]:
@@ -87,7 +101,8 @@ def run_dss_inference(storm_index: int, rain_mult: float, surge_offset_m: float,
     Returns:
         KPIs ``peak_depth_m, flooded_area_km2, expected_loss_musd, cvar_95_loss_musd,
         avoided_loss_musd, inference_ms`` and (H, W) maps ``mean_depth,
-        delta_vs_baseline, exceedance_03, std_depth``.
+        delta_vs_baseline, exceedance_03, std_depth``, and ``warnings`` (list of messages
+        when the forcing leaves the training range).
     """
     a = assets_bundle
     if nbs_type not in NBS_OPTIONS:
@@ -125,6 +140,9 @@ def run_dss_inference(storm_index: int, rain_mult: float, surge_offset_m: float,
         "std_depth": cur.std(axis=0),
         "peak_rain_mm_hr": float(x_raw[1, RAIN_CHANNEL, 0, 0]),
         "storm_surge_m": float(x_raw[1, SURGE_CHANNEL, 0, 0]),
+        "n_members": int(ens.shape[1]),
+        "warnings": forcing_warnings(a["config"], float(x_raw[1, RAIN_CHANNEL, 0, 0]),
+                                     float(x_raw[1, SURGE_CHANNEL, 0, 0])),
     }
 
 
@@ -159,11 +177,14 @@ def main() -> None:
     if res is None:
         st.info("Choose a scenario in the sidebar and press Run scenario.")
     else:
+        for message in res["warnings"]:
+            st.warning(message)
         cols = st.columns(5)
         cols[0].metric("Peak depth", f"{res['peak_depth_m']:.2f} m")
         cols[1].metric("Flooded area (>0.1 m)", f"{res['flooded_area_km2']:.2f} km2")
         cols[2].metric("Expected loss", f"{res['expected_loss_musd']:.1f} M USD")
-        cols[3].metric("CVaR95 loss", f"{res['cvar_95_loss_musd']:.1f} M USD")
+        tail_label = "CVaR95 loss" if res["n_members"] >= CVAR_MIN_MEMBERS else "CVaR95 loss (worst member)"
+        cols[3].metric(tail_label, f"{res['cvar_95_loss_musd']:.1f} M USD")
         cols[4].metric("Avoided vs baseline", f"{res['avoided_loss_musd']:.1f} M USD")
         st.caption(f"Storm {res['storm_id']}, {res['nbs_type']}, peak rain {res['peak_rain_mm_hr']:.0f} mm/hr, "
                    f"surge {res['storm_surge_m']:.2f} m, inference {res['inference_ms']:.0f} ms.")
@@ -181,6 +202,8 @@ def main() -> None:
         st.pyplot(fig)
         plt.close(fig)
     st.subheader("NbS strategy ranking (test-set ensembles)")
+    st.caption("bcr is the avoided loss of one average test storm divided by the one-off cost, not a lifetime "
+               "benefit-cost ratio. The _lo and _hi columns are 95% intervals over test storms.")
     if assets["ranking"] is not None:
         st.dataframe(assets["ranking"], use_container_width=True, hide_index=True)
     else:
