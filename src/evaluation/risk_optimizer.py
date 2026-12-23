@@ -1,7 +1,8 @@
 """Block B6: exposure damage modelling and robust CVaR_95 Pareto ranking of NbS strategies.
 
 Losses are per-event (per test storm realization), not annualized: ``bcr`` compares the
-mean avoided loss of one held-out event with the one-off intervention cost.
+mean avoided loss of one held-out event with the one-off intervention cost. It is not a
+lifetime benefit-cost ratio, which would need event probabilities and a time horizon.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import pandas as pd
 DAMAGE_DEPTHS_M: tuple[float, ...] = (0.0, 0.5, 1.0, 2.0, 3.0, 5.0)
 DAMAGE_RATIOS: tuple[float, ...] = (0.0, 0.25, 0.45, 0.70, 0.85, 1.0)
 CVAR_ALPHA: float = 0.95
+BOOTSTRAP_SAMPLES: int = 2000
 BASELINE: str = "baseline"
 STRATEGY_ORDER: tuple[str, ...] = ("baseline", "mangrove_buffer", "wetland_detention", "hybrid_nbs")
 
@@ -76,6 +78,25 @@ def strategy_realizations(values: np.ndarray, storm_ids: np.ndarray, nbs_types: 
     return out
 
 
+def bootstrap_storms(loss_by: dict[str, np.ndarray], best: str, n_boot: int = BOOTSTRAP_SAMPLES, seed: int = 0
+                     ) -> dict[str, dict[str, list[float]]]:
+    """95% intervals from resampling test storms, using the same draw for every strategy.
+
+    Returns ``{nbs: {"avoided", "cvar_reduction", "minus_best": [low, high]}}`` where
+    ``minus_best`` is the expected-loss difference to strategy ``best``.
+    """
+    n_storms = len(loss_by[BASELINE])
+    draws = np.random.default_rng(seed).integers(0, n_storms, (n_boot, n_storms))
+    mean = {n: v.mean(axis=1)[draws].mean(axis=1) for n, v in loss_by.items()}
+    tail = {n: np.asarray([cvar(v[d]) for d in draws]) for n, v in loss_by.items()}
+
+    def ci(a: np.ndarray) -> list[float]:
+        return [float(q) for q in np.percentile(a, [2.5, 97.5])]
+
+    return {n: {"avoided": ci(mean[BASELINE] - mean[n]), "cvar_reduction": ci(tail[BASELINE] - tail[n]),
+                "minus_best": ci(mean[n] - mean[best])} for n in loss_by}
+
+
 def rank_nbs_strategies(y_ens: np.ndarray, storm_ids: np.ndarray, nbs_types: np.ndarray,
                         asset_value_musd: np.ndarray, population_count: np.ndarray,
                         costs_musd: dict[str, float]) -> pd.DataFrame:
@@ -91,7 +112,9 @@ def rank_nbs_strategies(y_ens: np.ndarray, storm_ids: np.ndarray, nbs_types: np.
         One row per strategy with ``nbs_type, cost_musd, expected_loss_musd,
         avoided_loss_musd, cvar_95_loss_musd, cvar_95_reduction_musd,
         population_exposed_mean, population_protected_mean, bcr, cvar_efficiency,
-        is_pareto_optimal, n_realizations``.
+        is_pareto_optimal, n_realizations``, plus ``loss_minus_best_musd`` (expected loss
+        minus that of the lowest-loss strategy) and 95% storm-bootstrap bounds ``*_lo`` /
+        ``*_hi`` for the avoided loss, CVaR reduction and ``loss_minus_best``.
     """
     ens = np.asarray(y_ens)
     if ens.ndim == 3:
@@ -100,6 +123,8 @@ def rank_nbs_strategies(y_ens: np.ndarray, storm_ids: np.ndarray, nbs_types: np.
     loss_by, pop_by = strategy_realizations(loss, storm_ids, nbs_types), strategy_realizations(pop, storm_ids, nbs_types)
     base_el, base_cvar = float(loss_by[BASELINE].mean()), cvar(loss_by[BASELINE])
     base_pop = float(pop_by[BASELINE].mean())
+    best = min(STRATEGY_ORDER, key=lambda n: float(loss_by[n].mean()))
+    ci = bootstrap_storms(loss_by, best)
     rows = []
     for nbs in STRATEGY_ORDER:
         el, cv, cost = float(loss_by[nbs].mean()), cvar(loss_by[nbs]), float(costs_musd[nbs])
@@ -112,6 +137,10 @@ def rank_nbs_strategies(y_ens: np.ndarray, storm_ids: np.ndarray, nbs_types: np.
             "bcr": avoided / cost if cost > 0 else float("nan"),
             "cvar_efficiency": cv_red / cost if cost > 0 else float("nan"),
             "n_realizations": int(loss_by[nbs].size),
+            "loss_minus_best_musd": el - float(loss_by[best].mean()),
+            "avoided_loss_lo": ci[nbs]["avoided"][0], "avoided_loss_hi": ci[nbs]["avoided"][1],
+            "cvar_95_reduction_lo": ci[nbs]["cvar_reduction"][0], "cvar_95_reduction_hi": ci[nbs]["cvar_reduction"][1],
+            "loss_minus_best_lo": ci[nbs]["minus_best"][0], "loss_minus_best_hi": ci[nbs]["minus_best"][1],
         })
     df = pd.DataFrame(rows)
     df["is_pareto_optimal"] = pareto_optimal(df["cost_musd"].to_numpy(), df["cvar_95_loss_musd"].to_numpy())

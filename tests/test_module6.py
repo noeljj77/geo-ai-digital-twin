@@ -51,6 +51,9 @@ def test_cvar_and_ranking_properties() -> None:
     base = df.iloc[0]
     assert base["avoided_loss_musd"] == 0.0 and np.isnan(base["bcr"]) and np.isnan(base["cvar_efficiency"])
     nb = df.iloc[1]
+    assert nb["avoided_loss_lo"] <= nb["avoided_loss_musd"] <= nb["avoided_loss_hi"]
+    best = df.loc[df["expected_loss_musd"].idxmin()]
+    assert best["loss_minus_best_musd"] == 0.0 and best["loss_minus_best_hi"] == 0.0
     assert nb["bcr"] == pytest.approx(nb["avoided_loss_musd"] / NBS_COSTS_MUSD["mangrove_buffer"])
     assert nb["avoided_loss_musd"] > 0 and nb["population_protected_mean"] > 0
 
