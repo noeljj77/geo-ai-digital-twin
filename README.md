@@ -85,12 +85,14 @@ python run_pipeline.py --mode smoke --device auto
 python -m pytest tests -v
 ```
 
-The smoke run overwrites `data/` and `outputs/`. To keep full results, pass a copy of
-`config.yaml` with different `paths` through `--config`.
+With the default config, smoke runs read and write only `outputs/smoke/`, so full results
+stay untouched. The same holds for a single stage run with `--smoke-test`. For stages
+without that flag, pass `--config outputs/smoke/config.yaml`.
 
 ## Full Paper Reproduction Commands
 
-To run everything in one go (about 35 minutes on an RTX 3060 Laptop GPU):
+To run everything in one go (estimated at 35 to 45 minutes on an RTX 3060
+Laptop GPU; the single command has not been timed end to end):
 
 ```bash
 python run_pipeline.py --mode full --device auto
@@ -112,18 +114,47 @@ python -m src.evaluation.xai_attribution --device auto                  # B7 XAI
 python -m src.evaluation.generate_paper_artifacts                       # B7 table and figures
 ```
 
-Reference results from one full run (72 test scenarios from 18 unseen storms):
+Reference results from one trained model each (72 test scenarios from 18 unseen storms, one
+seed). CRPS is computed on the same truly wet cells for every model. For a deterministic
+model it equals the mean absolute error.
 
-| Model | RMSE (m) | CSI 0.1 m | Volume bias | PICP 90 | 20 runs per scenario |
-|---|---|---|---|---|---|
-| Hydrodynamic simulator | reference | reference | reference | - | 10.6 s |
-| Deterministic U-Net | 0.057 | 0.903 | +0.7% | - | 0.06 s |
-| Standard diffusion | 0.178 | 0.796 | -12.3% | 0.36 | 3.1 s |
-| Physics-guided diffusion | 0.220 | 0.848 | -13.0% | 0.71 | 2.6 s |
+| Model | RMSE (m) | CRPS wet (m) | CSI 0.1 m | Volume bias | PICP 90 | 20 runs in one batch |
+|---|---|---|---|---|---|---|
+| Hydrodynamic simulator | reference | reference | reference | reference | - | 2.7 s |
+| Per-cell regression | 0.031 | 0.020 | 0.955 | +0.1% | - | - |
+| Deterministic U-Net | 0.057 | 0.046 | 0.903 | +0.7% | - | 0.03 s |
+| Standard diffusion | 0.178 | 0.148 | 0.801 | -12.3% | 0.36 | 2.6 s |
+| Physics-guided diffusion | 0.219 | 0.155 | 0.849 | -13.0% | 0.71 | 2.6 s |
 
-Run-to-run variation of the diffusion models is substantial. Identical code with the
-same seed gave a physics-guided RMSE of 0.16 m in one run and 0.22 m in another, because
-some CUDA kernels accumulate in a non-deterministic order.
+## Known Limitations
+
+Read these before quoting any result.
+
+- **The diffusion twins are the least accurate models here**, also on the probabilistic
+  score. With a single terrain, a cubic regression per cell on rain, duration and surge
+  beats every neural model.
+- **The twin is not faster than the solver** when both run 20 realizations in one batch.
+  Laptop timings vary severalfold, so the benchmark keeps the fastest of 5 interleaved runs.
+- **The simulator is deterministic.** Ensemble spread therefore measures model error, not
+  real flood uncertainty. The twin's 90% loss range contains the simulated loss in 47% of
+  test scenarios (physics-guided) and 25% (standard).
+- **The simulator is not converged in time.** In one test case (110 mm/hr, 8 h, 1.8 m
+  surge), reducing the step from 15 s to 2 s cut land flood volume by 16%.
+- **The mangrove benefit is mostly an assumption.** In that same case it came almost
+  entirely from the fixed surge multiplier of 0.55, not from simulated roughness or storage.
+- **Mangrove and hybrid cannot be ranked against each other.** The 95% interval of their
+  loss difference includes zero in the simulator and in every model.
+- **`bcr` is a per-event ratio**: avoided loss of one average test storm over the one-off
+  cost. A lifetime benefit-cost ratio needs event probabilities and a time horizon.
+- **The twin's XAI bars** explain a denoising step whose noisy input already contains the
+  true depth. The U-Net bars are the ones to read as input importance.
+
+## Reproducibility
+
+Training uses deterministic kernels and the math attention backend, so repeated training
+steps with the same seed on the same machine are bit-identical. The reference checkpoints
+above predate this setting. Before it, the same seed gave physics-guided RMSE values of
+0.16 m and 0.22 m, so a new training run will not match them exactly.
 
 Implementation notes:
 
@@ -140,18 +171,19 @@ Implementation notes:
 | `outputs/models/unet_baseline.pt` | deterministic U-Net checkpoint |
 | `outputs/models/diffusion_phys.pt`, `diffusion_std.pt` | diffusion twin checkpoints |
 | `outputs/metrics/*_test_metrics.json` | per-model test metrics and training history |
-| `outputs/metrics/test_ensembles.npz` | cached 20-member test ensembles for both diffusion models |
-| `outputs/metrics/uq_metrics.json` | CRPS, Brier, PICP, MPIW and reliability curves |
+| `outputs/metrics/test_ensembles.npz` | cached 20-member test ensembles (noise paired per storm), U-Net and regression predictions |
+| `outputs/metrics/uq_metrics.json` | CRPS, Brier, PICP, MPIW, reliability curves, skill of all models and the runtime benchmark |
 | `outputs/metrics/counterfactual_metrics.json` | NbS delta fidelity per strategy and overall |
-| `outputs/metrics/nbs_ranking.csv` | expected loss, CVaR 95, BCR and Pareto flag per strategy |
+| `outputs/metrics/nbs_ranking.csv` | expected loss, CVaR 95, per-event BCR, 95% intervals and Pareto flag per strategy |
+| `outputs/metrics/model_risk_comparison.csv` | the same ranking under the simulator, regression, U-Net and both twins |
 | `outputs/metrics/loss_distributions.npz` | per-strategy loss realizations (twin and simulator) |
 | `outputs/metrics/xai_channel_importance.csv`, `xai_maps.npz` | Integrated Gradients importance and maps |
 | `outputs/metrics/benchmark_table.csv`, `benchmark_table.tex` | unified benchmark (LaTeX booktabs) |
 | `outputs/figures/fig1_counterfactual_comparison.png` | strategy depth maps and true vs predicted depth reduction |
 | `outputs/figures/fig2_uncertainty_exceedance.png` | mean, spread, exceedance probability and reliability |
-| `outputs/figures/fig3_cvar_pareto_ranking.png` | cost vs CVaR 95 Pareto frontier and BCR |
+| `outputs/figures/fig3_cvar_pareto_ranking.png` | cost vs CVaR 95 Pareto frontier and per-event BCR, twin and simulator |
 | `outputs/figures/fig4_xai_attribution.png` | channel importance and spatial attribution |
-| `outputs/figures/fig5_speedup_benchmark.png` | log-scale runtime for 20 realizations |
+| `outputs/figures/fig5_speedup_benchmark.png` | log-scale runtime of 20 realizations in one batch |
 
 ## Streamlit DSS Launch Command
 
@@ -163,7 +195,9 @@ The app loads trained artifacts only; it never trains. Choose a held-out test st
 rainfall multiplier (0.7 to 1.5), a surge offset (-0.5 to +1.0 m), an NbS strategy and
 the ensemble size, then press Run scenario. It shows peak depth, flooded area, expected
 loss, CVaR 95 and avoided loss, along with maps of mean depth, savings against the
-baseline and P(h > 0.3 m), and the strategy ranking table. Tests call the same engine
+baseline and P(h > 0.3 m), and the strategy ranking table. It warns when the chosen rain or
+surge leaves the training range, and labels the tail loss as the worst member, because
+20 or fewer members cannot resolve CVaR 95. Tests call the same engine
 headlessly through `run_dss_inference`.
 
 ## Tests
