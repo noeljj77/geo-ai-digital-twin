@@ -160,7 +160,7 @@ def main() -> None:
     parser.add_argument("--device", default="auto", choices=["auto", "cpu", "cuda"])
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    config = load_config(args.config)
+    config = load_config(args.config, smoke=args.smoke_test)
     summary = build_dataset(config, smoke_test=args.smoke_test, device=args.device)
     meta: pd.DataFrame = summary["metadata"]
     print(f"X {summary['X_shape']}  Y {summary['Y_shape']}  device={summary['device']}")

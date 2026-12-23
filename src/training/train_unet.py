@@ -165,7 +165,7 @@ def main() -> None:
     parser.add_argument("--device", default="auto", choices=["auto", "cpu", "cuda"])
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    metrics = train_unet(load_config(args.config), smoke_test=args.smoke_test, device=args.device)
+    metrics = train_unet(load_config(args.config, smoke=args.smoke_test), smoke_test=args.smoke_test, device=args.device)
     keys = ("rmse_all", "rmse_wet", "mae_wet", "csi_01", "iou_01", "csi_03", "iou_03", "volume_bias_pct",
             "avg_inference_ms", "best_epoch", "train_time_s")
     for k in keys:

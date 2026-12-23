@@ -165,7 +165,7 @@ def main() -> None:
     parser.add_argument("--device", default="auto", choices=["auto", "cpu", "cuda"])
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    print(run_xai(load_config(args.config), smoke_test=args.smoke_test, device=args.device).round(2).to_string(index=False))
+    print(run_xai(load_config(args.config, smoke=args.smoke_test), smoke_test=args.smoke_test, device=args.device).round(2).to_string(index=False))
 
 
 if __name__ == "__main__":

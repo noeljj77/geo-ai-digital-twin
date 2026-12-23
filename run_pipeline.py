@@ -5,12 +5,14 @@ Usage:
     python run_pipeline.py --mode full --device auto
 
 ``--mode smoke`` uses 12 storms, 2-epoch training, 4-member / 8-step ensembles and 8
-Integrated Gradients steps. A failing stage stops the pipeline with its exit code.
+Integrated Gradients steps. With the default config it works in ``outputs/smoke`` and
+leaves full results untouched. A failing stage stops the pipeline with its exit code.
 """
 
 from __future__ import annotations
 
 import argparse
+import shutil
 import subprocess
 import sys
 import time
@@ -18,6 +20,7 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 DEFAULT_CONFIG = PROJECT_ROOT / "config.yaml"
+SMOKE_ROOT = PROJECT_ROOT / "outputs" / "smoke"
 
 
 def build_stages(smoke: bool, device: str) -> list[tuple[str, str, list[str]]]:
@@ -41,6 +44,10 @@ def build_stages(smoke: bool, device: str) -> list[tuple[str, str, list[str]]]:
 def run_pipeline(mode: str, device: str, config: Path) -> float:
     """Run every stage; return total wall time in seconds. Exits on the first failure."""
     t_all = time.perf_counter()
+    if mode == "smoke" and config == DEFAULT_CONFIG:
+        # Config paths are relative to the config's folder, so a copy redirects every stage.
+        SMOKE_ROOT.mkdir(parents=True, exist_ok=True)
+        config = Path(shutil.copy(DEFAULT_CONFIG, SMOKE_ROOT / "config.yaml"))
     stages = build_stages(mode == "smoke", device)
     for i, (block, module, extra) in enumerate(stages, start=1):
         cmd = [sys.executable, "-m", module, "--config", str(config), *extra]

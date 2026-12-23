@@ -76,6 +76,15 @@ def test_load_config_resolves_and_creates_paths() -> None:
         assert p.is_absolute() and p.is_dir()
 
 
+def test_smoke_paths_are_separate(tmp_path: Path) -> None:
+    full, smoke = load_config(), load_config(smoke=True)
+    assert all(full["paths"][k] != smoke["paths"][k] for k in full["paths"])
+    assert Path(smoke["project_root"]) == PROJECT_ROOT / "outputs" / "smoke"
+    custom = tmp_path / "config.yaml"
+    custom.write_text((PROJECT_ROOT / "config.yaml").read_text(encoding="utf-8"), encoding="utf-8")
+    assert load_config(custom, smoke=True)["project_root"] == str(tmp_path.resolve())
+
+
 def test_set_seed_reproducible() -> None:
     set_seed(123)
     a = (np.random.rand(5), torch.rand(5))
