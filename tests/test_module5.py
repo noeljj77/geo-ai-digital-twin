@@ -150,6 +150,10 @@ def test_runner_outputs(env: dict) -> None:
         c = cf[name]
         assert c["n_storms_matched"] == len(splits["test_storms"]) and c["unmatched_storms"] == []
         assert set(c["per_nbs"]) == set(NBS_TYPES)
+    for name in ("unet_baseline", "cell_regression"):
+        assert (name in uq) == (name != "unet_baseline")  # this fixture trains no U-Net
+    assert np.isfinite(uq["cell_regression"]["crps_wet_true"])
+    assert all(m["single_ms"] > 0 and m["batch_ms"] > 0 for m in uq["runtime"]["methods"].values())
     # Cache reuse yields identical metrics.
     _run("src.evaluation.run_uq_counterfactual", env["cfg_path"], "--smoke-test", "--use-cache")
     with (metrics_dir / "uq_metrics.json").open("r", encoding="utf-8") as fh:

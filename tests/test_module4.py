@@ -16,7 +16,7 @@ import yaml
 from src.models.diffusion_twin import ConditionalFloodDiffusion
 from src.training.physics_loss import PhysicsConsistencyLoss, recover_y0_m
 from src.training.train_diffusion import load_diffusion_checkpoint
-from src.utils.seed import PROJECT_ROOT, load_config
+from src.utils.seed import PROJECT_ROOT, load_config, set_seed
 
 GRID = 128
 Y_SCALE = 2.5
@@ -139,6 +139,28 @@ def test_sample_ensemble_shape_and_determinism() -> None:
     other = model.sample_ensemble(x_norm, Y_SCALE, n_samples=3, num_steps=2, seed=8, chunk_size=6)
     assert not torch.allclose(ens, other)
     assert not torch.allclose(ens[:, 0], ens[:, 1]), "ensemble members are identical"
+    same_x = x_norm[:1].repeat(2, 1, 1, 1)
+    paired = model.sample_ensemble(same_x, Y_SCALE, n_samples=2, num_steps=2, seed=[7, 7])
+    assert torch.allclose(paired[0], paired[1], atol=1e-5), "equal seeds must give paired members"
+    unpaired = model.sample_ensemble(same_x, Y_SCALE, n_samples=2, num_steps=2, seed=[7, 8])
+    assert not torch.allclose(unpaired[0], unpaired[1])
+
+
+def test_training_step_is_repeatable() -> None:
+    def run() -> torch.Tensor:
+        set_seed(0)
+        dev = "cuda" if torch.cuda.is_available() else "cpu"
+        model = ConditionalFloodDiffusion().to(dev)
+        opt = torch.optim.AdamW(model.parameters(), lr=1e-3)
+        for _ in range(3):
+            y, x = torch.randn(2, 1, GRID, GRID, device=dev), torch.randn(2, 9, GRID, GRID, device=dev)
+            loss = model(y, torch.tensor([10, 500], device=dev), x).square().mean()
+            opt.zero_grad()
+            loss.backward()
+            opt.step()
+        return torch.cat([p.detach().flatten() for p in model.parameters()]).cpu()
+
+    assert torch.equal(run(), run())
 
 
 @pytest.mark.parametrize("variant,use_phys", [("diffusion_phys", True), ("diffusion_std", False)])

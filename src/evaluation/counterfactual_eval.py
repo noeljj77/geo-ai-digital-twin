@@ -10,6 +10,8 @@ from typing import Any
 
 import numpy as np
 
+from src.evaluation.uq_metrics import bootstrap_ci
+
 BASELINE: str = "baseline"
 NBS_TYPES: tuple[str, ...] = ("mangrove_buffer", "wetland_detention", "hybrid_nbs")
 
@@ -78,7 +80,8 @@ def evaluate_counterfactual_fidelity(y_ens_mean: np.ndarray, y_true: np.ndarray,
         ``delta_mae_m``, ``delta_pearson_r`` (pooled over cells and storms),
         ``true_vol_reduction_pct`` / ``gen_vol_reduction_pct`` (mean of per-storm
         ``100 * (V_base - V_nbs) / V_base``), ``vol_reduction_abs_err_pct`` (mean
-        per-storm absolute difference) and ``sign_agreement``.
+        per-storm absolute difference) and ``sign_agreement``. Per-NbS entries add 95%
+        bootstrap intervals over storms, ``true_`` / ``gen_vol_reduction_ci95``.
     """
     gen, true = _maps(y_ens_mean), _maps(y_true)
     if gen.shape != true.shape:
@@ -105,7 +108,8 @@ def evaluate_counterfactual_fidelity(y_ens_mean: np.ndarray, y_true: np.ndarray,
                               "delta_rmse_m": float(np.sqrt(np.mean((d_gen - d_true) ** 2)))})
     if not matched:
         raise ValueError("no storm has a baseline and all three NbS variants")
-    per_nbs = {n: _summary(a["dg"], a["dt"], a["rt"], a["rg"]) for n, a in acc.items()}
+    per_nbs = {n: {**_summary(a["dg"], a["dt"], a["rt"], a["rg"]), "true_vol_reduction_ci95": bootstrap_ci(a["rt"]),
+                   "gen_vol_reduction_ci95": bootstrap_ci(a["rg"])} for n, a in acc.items()}
     overall = _summary(sum((a["dg"] for a in acc.values()), []), sum((a["dt"] for a in acc.values()), []),
                        sum((a["rt"] for a in acc.values()), []), sum((a["rg"] for a in acc.values()), []))
     return {

@@ -100,15 +100,17 @@ def _validate(model: ConditionalFloodDiffusion, loader: DataLoader, y_scale: flo
 @torch.no_grad()
 def predict_ensembles(model: ConditionalFloodDiffusion, loader: DataLoader, y_scale: float, n_samples: int,
                       num_steps: int, seed: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Ensembles for every sample of ``loader``.
+    """Ensembles for every sample of ``loader``. All NbS strategies of a storm share the
+    same initial noise (seed ``seed + storm_id``), so counterfactual differences are paired.
 
     Returns:
         ``(ens (N, M, 1, H, W), true (N, 1, H, W), x_raw (N, 9, H, W), indices (N,))``.
     """
     ens, trues, raws, idxs = [], [], [], []
-    for i, batch in enumerate(loader):
+    for batch in loader:
+        seeds = [seed + int(s) for s in batch["storm_id"]]
         ens.append(model.sample_ensemble(batch["x"], y_scale, n_samples=n_samples, num_steps=num_steps,
-                                         seed=seed + i, chunk_size=EVAL_CHUNK_SIZE).numpy())
+                                         seed=seeds, chunk_size=EVAL_CHUNK_SIZE).numpy())
         trues.append(batch["y"].numpy())
         raws.append(batch["x_raw"].numpy())
         idxs.append(batch["index"].numpy())
@@ -278,7 +280,7 @@ def main() -> None:
     parser.add_argument("--device", default="auto", choices=["auto", "cpu", "cuda"])
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    metrics = train_diffusion(load_config(args.config), smoke_test=args.smoke_test,
+    metrics = train_diffusion(load_config(args.config, smoke=args.smoke_test), smoke_test=args.smoke_test,
                               use_physics_loss=args.use_physics_loss, device=args.device)
     keys = ("rmse_all", "rmse_wet", "mae_wet", "csi_01", "iou_01", "csi_03", "iou_03", "volume_bias_pct",
             "avg_ensemble_inference_ms", "single_sample_inference_ms", "ens_std_mean_m", "best_epoch",

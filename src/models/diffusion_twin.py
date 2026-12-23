@@ -12,6 +12,7 @@ DDIM uses ``timestep_spacing="leading"`` (first step ``t = T - T/steps``). With 
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 import torch
@@ -86,18 +87,21 @@ class ConditionalFloodDiffusion(nn.Module):
 
     @torch.no_grad()
     def sample_ensemble(self, x_norm: torch.Tensor, y_scale: float, n_samples: int = 20, num_steps: int = 25,
-                        seed: int | None = None, chunk_size: int = 32, eta: float = 0.0) -> torch.Tensor:
+                        seed: int | Sequence[int] | None = None, chunk_size: int = 32,
+                        eta: float = 0.0) -> torch.Tensor:
         """Draw ``n_samples`` DDIM realizations for every conditioning input.
 
-        The initial noise for all ``B * n_samples`` members is drawn up front from one
-        CPU generator, so results for a given seed do not depend on ``chunk_size``.
+        The initial noise is drawn up front on the CPU, so results for a given seed do not
+        depend on ``chunk_size``. With one seed per input, inputs that share a seed also
+        share their members' noise, which pairs NbS strategies of the same storm.
 
         Args:
             x_norm: Normalized conditioning (B, 9, H, W).
             y_scale: Target scale from ``norm_stats.json``.
             n_samples: Ensemble members per input.
             num_steps: DDIM denoising steps.
-            seed: Seed of the initial noise (``None`` uses the global RNG state).
+            seed: Seed of the initial noise (``None`` uses the global RNG state), or a
+                sequence of ``B`` seeds, one per input.
             chunk_size: Members denoised per forward pass.
             eta: DDIM stochasticity (0 = deterministic given the initial noise).
 
@@ -108,9 +112,15 @@ class ConditionalFloodDiffusion(nn.Module):
         self.eval()
         dev = self.device
         b, _, h, w = x_norm.shape
-        gen = torch.Generator(device="cpu")
-        gen.manual_seed(int(seed) if seed is not None else int(torch.randint(0, 2**31 - 1, (1,)).item()))
-        noise = torch.randn((b * n_samples, 1, h, w), generator=gen, dtype=torch.float32)
+        if isinstance(seed, Sequence):
+            if len(seed) != b:
+                raise ValueError(f"got {len(seed)} seeds for {b} inputs")
+            noise = torch.cat([torch.randn((n_samples, 1, h, w), generator=torch.Generator().manual_seed(int(s)))
+                               for s in seed])
+        else:
+            gen = torch.Generator(device="cpu")
+            gen.manual_seed(int(seed) if seed is not None else int(torch.randint(0, 2**31 - 1, (1,)).item()))
+            noise = torch.randn((b * n_samples, 1, h, w), generator=gen, dtype=torch.float32)
         cond = x_norm.to(dev, dtype=torch.float32).repeat_interleave(n_samples, dim=0)
         sched = DDIMScheduler.from_config(self.ddim_scheduler.config)
         sched.set_timesteps(num_steps, device=dev)

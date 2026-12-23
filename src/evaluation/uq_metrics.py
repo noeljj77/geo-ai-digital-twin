@@ -13,6 +13,7 @@ import numpy as np
 WET_THRESHOLD_M: float = 0.05
 RELIABILITY_THRESHOLD_M: float = 0.3
 RELIABILITY_BINS: int = 10
+BOOTSTRAP_SAMPLES: int = 2000
 
 
 def _as_ensemble(y_ens: np.ndarray) -> np.ndarray:
@@ -96,12 +97,20 @@ def reliability_curve(prob: np.ndarray, outcome: np.ndarray, n_bins: int = RELIA
     }
 
 
+def bootstrap_ci(values: np.ndarray, n_boot: int = BOOTSTRAP_SAMPLES, seed: int = 0) -> list[float]:
+    """95% percentile-bootstrap interval of the mean over the first axis (test storms)."""
+    v = np.asarray(values, dtype=np.float64)
+    idx = np.random.default_rng(seed).integers(0, len(v), (n_boot, len(v)))
+    return [float(q) for q in np.percentile(v[idx].mean(axis=1), [2.5, 97.5])]
+
+
 def compute_uq_calibration(y_ens: np.ndarray, y_true: np.ndarray) -> dict[str, Any]:
     """Calibration and sharpness of a depth ensemble against the truth.
 
     Returns:
         ``crps_global`` / ``crps_wet`` (mean CRPS over all cells / the union wet region
-        ``(y_true > 0.05) | (ensemble mean > 0.05)``), ``mae_ens_mean_wet`` (the
+        ``(y_true > 0.05) | (ensemble mean > 0.05)``), ``crps_wet_true`` (over ``y_true > 0.05``
+        only, the same cells for every model, so use it to compare models), ``mae_ens_mean_wet`` (the
         deterministic reference CRPS reduces to), ``brier_03`` / ``brier_05`` (over all
         cells), ``picp_90`` and ``mpiw_90`` (coverage and mean width of the [q05, q95]
         interval over wet ground-truth cells ``y_true > 0.05``), ``spread_wet_m``,
@@ -123,6 +132,7 @@ def compute_uq_calibration(y_ens: np.ndarray, y_true: np.ndarray) -> dict[str, A
     return {
         "crps_global": float(crps.mean()),
         "crps_wet": float(crps[wet_union].mean()) if n_wet_union else 0.0,
+        "crps_wet_true": float(crps[wet_true].mean()) if n_wet_true else 0.0,
         "mae_ens_mean_wet": float(np.abs(stats["mean_depth"] - truth)[wet_union].mean()) if n_wet_union else 0.0,
         "brier_03": float(((stats["exceedance_03"] - obs_03) ** 2).mean()),
         "brier_05": float(((stats["exceedance_05"] - obs_05) ** 2).mean()),
